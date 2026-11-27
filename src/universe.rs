@@ -82,3 +82,69 @@ fn span(start: u16, len: usize) -> Option<(usize, usize)> {
     let begin = start - 1;
     Some((begin, len.min(UNIVERSE_SIZE - begin)))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn starts_dark() {
+        let u = Universe::new();
+        let mut all = [1u8; UNIVERSE_SIZE];
+        u.snapshot(&mut all);
+        assert!(all.iter().all(|&v| v == 0));
+    }
+
+    #[test]
+    fn set_get_bounds() {
+        let u = Universe::new();
+        assert!(u.set(1, 10));
+        assert!(u.set(512, 20));
+        assert!(!u.set(0, 30));
+        assert!(!u.set(513, 40));
+        assert_eq!(u.get(1), Some(10));
+        assert_eq!(u.get(512), Some(20));
+        assert_eq!(u.get(0), None);
+        assert_eq!(u.get(513), None);
+    }
+
+    #[test]
+    fn write_is_clamped_at_the_end() {
+        let u = Universe::new();
+        assert_eq!(u.write(510, &[1, 2, 3, 4, 5]), 3);
+        assert_eq!(u.get(510), Some(1));
+        assert_eq!(u.get(512), Some(3));
+        assert_eq!(u.write(0, &[9]), 0);
+        assert_eq!(u.write(513, &[9]), 0);
+        assert_eq!(u.write(5, &[]), 0);
+    }
+
+    #[test]
+    fn read_is_clamped_at_the_end() {
+        let u = Universe::new();
+        u.write(511, &[7, 8]);
+        let mut out = [0xff; 4];
+        assert_eq!(u.read(511, &mut out), 2);
+        assert_eq!(out, [7, 8, 0xff, 0xff]);
+        assert_eq!(u.read(0, &mut out), 0);
+    }
+
+    #[test]
+    fn snapshot_maps_channel_1_to_index_0() {
+        let u = Universe::new();
+        u.set(1, 11);
+        u.set(512, 22);
+        let mut all = [0u8; UNIVERSE_SIZE];
+        u.snapshot(&mut all);
+        assert_eq!(all[0], 11);
+        assert_eq!(all[511], 22);
+    }
+
+    #[test]
+    fn clear_blacks_out() {
+        let u = Universe::new();
+        u.write(1, &[255; 20]);
+        u.clear();
+        assert_eq!(u.get(10), Some(0));
+    }
+}

@@ -20,6 +20,8 @@ pub const FIXTURE: Fixture = UKING_BEAM_12CH;
 /// DMX start address set in the fixture's menu (shown as "d001").
 pub const DMX_ADDRESS: u16 = 1;
 
+const _: () = assert!(FIXTURE.fits_at(DMX_ADDRESS), "fixture doesn't fit at DMX_ADDRESS");
+
 /// The universe sent on the DMX line. Control code writes here.
 pub static UNIVERSE: Universe = Universe::new();
 
@@ -43,7 +45,7 @@ pub fn start_dmx(
     enable: GPIO5<'static>,
     led: GPIO8<'static>,
 ) {
-    FIXTURE.apply_defaults(&UNIVERSE, DMX_ADDRESS);
+    let _ = FIXTURE.apply_defaults(&UNIVERSE, DMX_ADDRESS); // fits: checked at compile time
     let dmx = DmxOutput::new(uart, tx, DmxConfig::default())
         .expect("DMX UART config")
         .with_enable_pin(enable);

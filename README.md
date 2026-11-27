@@ -145,7 +145,11 @@ async fn dmx_task(mut dmx: DmxOutput<'static>) {
 ```
 
 - `Universe` addresses channels the DMX way, 1-512. Several fixtures at
-  different addresses can share one universe.
+  different addresses can share one universe. Out-of-range writes are not
+  errors but are reported: `set` returns `bool`, `write`/`read`/
+  `apply_defaults` return how many channels they touched. Use
+  `const _: () = assert!(FIXTURE.fits_at(ADDRESS));` to catch a bad address
+  at compile time.
 - `DmxOutput` sends a full 512-slot frame (~40 Hz) by default. Many cheap
   fixtures ignore short frames. `DmxConfig` changes the slot count, break,
   mark-after-break and gap between frames.
@@ -153,9 +157,39 @@ async fn dmx_task(mut dmx: DmxOutput<'static>) {
   channel table from its manual. `Fixture::write_json` gives a UI everything it
   needs (that's how `web/wifi.html` builds its sliders).
 
-The library needs esp-hal 1.2 (`unstable`), embassy-time and an Embassy
-executor. Only the ESP32-C3 is tested; other chips are selected with the
-`esp32*` features.
+Features:
+
+| Feature | What it does |
+|---|---|
+| `esp32c3` (default), `esp32`, `esp32c2`, `esp32c6`, `esp32h2`, `esp32s2`, `esp32s3` | chip selection; each enables `hal` |
+| `hal` | `DmxOutput` (needs esp-hal 1.2 `unstable`, embassy-time, an Embassy executor) |
+| `log` (default) | warnings via the `log` crate |
+
+Without any chip feature the crate is just `Universe` + `Fixture` (only
+`critical-section`), e.g. for a host-side tool or tests. Only the ESP32-C3 is
+tested on hardware.
+
+### Timing
+
+DMX512 only sets *minimum* times (break ≥ 88 µs, mark-after-break ≥ 8 µs,
+1204 µs break to break) and allows up to a second for each. `DmxOutput`
+busy-waits the break (96 µs) and mark-after-break (20 µs), so they are never
+shorter than configured; Wi-Fi/BLE interrupts can only make them, or the gaps
+between slots, longer, which receivers accept. If a fixture is unusually
+picky, run the DMX task on a higher-priority executor and check the TX pin
+with an oscilloscope (trigger on a low pulse longer than 88 µs).
+
+### Tests
+
+The `Universe` and `Fixture` logic (bounds, JSON output and escaping) has
+unit tests that run on your computer, no hardware needed:
+
+```bash
+cargo test-host
+```
+
+(an alias in `.cargo/config.toml` for `cargo test --lib --no-default-features
+--target aarch64-apple-darwin`; change the triple on non-Apple-Silicon hosts).
 
 ## The fixture's 12-channel map
 

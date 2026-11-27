@@ -1,6 +1,7 @@
 use embassy_time::{Duration, Timer};
 use esp_hal::{
     Async,
+    delay::Delay,
     gpio::{Level, Output, OutputConfig, OutputPin, interconnect::PeripheralOutput},
     uart::{self, ConfigError, DataBits, Parity, StopBits, TxError, UartTx},
 };
@@ -112,8 +113,9 @@ impl<'d> DmxOutput<'d> {
     ) -> ! {
         let mut count: u32 = 0;
         loop {
-            if let Err(e) = self.send_universe(universe).await {
-                log::warn!("[dmx] send error: {:?}", e);
+            if let Err(_e) = self.send_universe(universe).await {
+                #[cfg(feature = "log")]
+                log::warn!("[dmx] send error: {:?}", _e);
             }
             count = count.wrapping_add(1);
             on_frame(count, &self.frame[1..=self.config.slots]);
@@ -128,10 +130,11 @@ async fn transmit(
     frame: &[u8],
     config: &DmxConfig,
 ) -> Result<(), TxError> {
-    // Busy-waits for the break (~96 µs): keeps the timing exact and is
-    // negligible next to the ~23 ms frame.
+    // Break and mark-after-break are busy-waited (~116 µs together, negligible
+    // next to the ~23 ms frame) so they never come out shorter than configured
+    // because of executor latency. See "Timing" in the crate docs.
     tx.send_break(config.break_bits);
-    Timer::after(config.mark_after_break).await;
+    Delay::new().delay_micros(config.mark_after_break.as_micros() as u32);
 
     // `write_async` only queues what fits in the 128-byte FIFO.
     let mut sent = 0;

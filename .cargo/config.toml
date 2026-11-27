@@ -1,14 +1,14 @@
 [target.riscv32imc-unknown-none-elf]
-runner = "espflash flash --monitor"
+runner    = "espflash flash --monitor"
+rustflags = ["-C", "link-arg=-Tlinkall.x"]
 
 [env]
 ESP_LOG = "INFO"
 
 [build]
 target = "riscv32imc-unknown-none-elf"
-rustflags = [
-  "-C", "link-arg=-Tlinkall.x",
-]
 
-[unstable]
-build-std = ["core", "alloc"]
+[alias]
+# Library unit tests on the host (no hardware). Change the target triple if
+# your machine isn't an Apple Silicon Mac (`rustc -vV | grep host`).
+test-host = "test --lib --no-default-features --target aarch64-apple-darwin"
