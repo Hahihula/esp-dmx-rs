@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ESP DMX Control</title>
+    <style>
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            display: flex;
+            justify-content: center;
+            min-height: 100vh;
+            margin: 0;
+            padding: 2rem 1rem;
+            background: #1a1a2e;
+            color: #eee;
+        }
+        .container {
+            width: 100%;
+            max-width: 480px;
+            text-align: center;
+            padding: 2rem;
+            background: #16213e;
+            border-radius: 12px;
+            box-shadow: 0 4px 20px rgba(0,0,0,0.3);
+        }
+        h1 {
+            margin-bottom: 0.25rem;
+            color: #00d9ff;
+        }
+        p.hint {
+            color: #888;
+            font-size: 13px;
+            margin-top: 0;
+        }
+        button {
+            padding: 12px 32px;
+            font-size: 18px;
+            border: none;
+            border-radius: 8px;
+            cursor: pointer;
+            margin: 0.5rem 0 1.5rem;
+            transition: all 0.2s;
+            background: #00d9ff;
+            color: #1a1a2e;
+        }
+        button:hover { background: #00b8d9; }
+        button:disabled { background: #555; color: #888; cursor: not-allowed; }
+        .channels { display: none; text-align: left; }
+        .channel {
+            display: grid;
+            grid-template-columns: 90px 1fr 40px;
+            align-items: center;
+            gap: 0.5rem;
+            margin-bottom: 0.6rem;
+        }
+        .channel label { font-size: 13px; color: #ccc; }
+        .channel output { font-size: 13px; color: #4ecca3; text-align: right; }
+        input[type=range] { width: 100%; }
+        #status { margin-top: 1rem; color: #888; font-size: 14px; }
+        .error { color: #e94560; }
+        .success { color: #4ecca3; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>ESP DMX Control</h1>
+        <p class="hint">12-channel universe over BLE &rarr; DMX512</p>
+        <button id="connectBtn">Connect</button>
+        <div class="channels" id="channels"></div>
+        <p id="status">Not connected</p>
+    </div>
+
+    <script>
+        const SERVICE_UUID  = '5f524d58-0001-4dcc-8b47-2d6d78636f6e';
+        const CHANNELS_UUID = '5f524d58-0002-4dcc-8b47-2d6d78636f6e';
+        const NUM_CHANNELS  = 12;
+
+        // From the fixture's printed manual. See README for the full
+        // value-range breakdown of the Color/Gobo/Automatic-mode channels.
+        const CHANNELS_INFO = [
+            { label: 'Pan',            hint: '0-255' },
+            { label: 'Pan fine',       hint: '0-255' },
+            { label: 'Tilt',           hint: '0-255' },
+            { label: 'Tilt fine',      hint: '0-255' },
+            { label: 'Color',          hint: '0-9 White, 10-19 Red, 20-29 Yellow, 30-39 Blue, 40-49 Green, 50-59 Orange, 60-69 Pink, 70-79 LtBlue, 80-139 mixes, 140+ auto-cycle' },
+            { label: 'Gobo',           hint: '0-7 open, 8-63 fixed, 64-127 shake, 128+ auto-cycle' },
+            { label: 'Strobe',         hint: '0-255' },
+            { label: 'Dimming',        hint: '0-255' },
+            { label: 'Motor speed',    hint: '0-255, fast\u2192slow' },
+            { label: 'Automatic mode', hint: '0-59 = DMX control (keep here!), 60+ = auto/voice programs' },
+            { label: 'Reset',          hint: 'hold 250-255 for ~5s to reset fixture' },
+            { label: 'Light strips',   hint: '5-109 color select, 110-255 auto-cycle' },
+        ];
+
+        let device, server, channelsChar;
+        const values = new Uint8Array(NUM_CHANNELS);
+
+        const connectBtn = document.getElementById('connectBtn');
+        const channelsDiv = document.getElementById('channels');
+        const status = document.getElementById('status');
+
+        // Build sliders
+        for (let i = 0; i < NUM_CHANNELS; i++) {
+            const info = CHANNELS_INFO[i];
+            const wrap = document.createElement('div');
+            wrap.style.marginBottom = '0.4rem';
+
+            const row = document.createElement('div');
+            row.className = 'channel';
+
+            const label = document.createElement('label');
+            label.textContent = `${i + 1}. ${info.label}`;
+
+            const input = document.createElement('input');
+            input.type = 'range';
+            input.min = 0;
+            input.max = 255;
+            input.value = 0;
+            input.id = `ch${i}`;
+
+            const out = document.createElement('output');
+            out.textContent = '0';
+
+            const hint = document.createElement('div');
+            hint.style.fontSize = '11px';
+            hint.style.color = '#666';
+            hint.style.marginBottom = '0.4rem';
+            hint.textContent = info.hint;
+
+            input.addEventListener('input', () => {
+                const v = Number(input.value);
+                out.textContent = v;
+                // Channel 11 (index 10) is the reset trigger, not a normal
+                // parameter -- flag it visually so it isn't left parked high.
+                if (i === 10 && v >= 250) {
+                    out.style.color = '#e94560';
+                    out.textContent = v + ' (RESET!)';
+                } else {
+                    out.style.color = '#4ecca3';
+                }
+                values[i] = v;
+                sendChannels();
+            });
+
+            row.append(label, input, out);
+            wrap.append(row, hint);
+            channelsDiv.appendChild(wrap);
+        }
+
+        connectBtn.addEventListener('click', async () => {
+            try {
+                status.textContent = 'Connecting...';
+                status.className = '';
+
+                device = await navigator.bluetooth.requestDevice({
+                    filters: [{ namePrefix: 'ESP-' }],
+                    optionalServices: [SERVICE_UUID]
+                });
+
+                device.addEventListener('gattserverdisconnected', onDisconnected);
+
+                server = await device.gatt.connect();
+                const service = await server.getPrimaryService(SERVICE_UUID);
+                channelsChar = await service.getCharacteristic(CHANNELS_UUID);
+
+                connectBtn.style.display = 'none';
+                channelsDiv.style.display = 'block';
+                status.textContent = 'Connected';
+                status.className = 'success';
+
+                sendChannels();
+            } catch (err) {
+                status.textContent = 'Error: ' + err.message;
+                status.className = 'error';
+                console.error(err);
+            }
+        });
+
+        let sending = false, pending = false;
+        async function sendChannels() {
+            if (!channelsChar) return;
+            if (sending) { pending = true; return; }
+            sending = true;
+            try {
+                await channelsChar.writeValue(values);
+            } catch (err) {
+                status.textContent = 'Write error: ' + err.message;
+                status.className = 'error';
+            } finally {
+                sending = false;
+                if (pending) { pending = false; sendChannels(); }
+            }
+        }
+
+        function onDisconnected() {
+            status.textContent = 'Disconnected';
+            status.className = 'error';
+            connectBtn.style.display = 'inline-block';
+            channelsDiv.style.display = 'none';
+            device = null;
+            server = null;
+            channelsChar = null;
+        }
+    </script>
+</body>
+</html>
