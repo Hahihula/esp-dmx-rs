@@ -43,8 +43,42 @@ esp_bootloader_esp_idf::esp_app_desc!();
 // is a safe startup default: dimming = 0 (blacked out), automatic mode = 0
 // (DMX control active), reset = 0 (no reset triggered).
 const NUM_CHANNELS: usize = 12;
+
+/// DMX start address configured in the fixture's menu (usually shown as
+/// "d001" / "A001"). The 12 BLE channels are placed at this address.
+const DMX_START_ADDRESS: usize = 1;
+
+/// Full DMX512 universe size. We always send all 512 slots: plenty of cheap
+/// fixtures ignore (or glitch on) short frames, and a full universe means
+/// the fixture works no matter which start address it is set to.
+const DMX_UNIVERSE: usize = 512;
+
+const _: () = assert!(DMX_START_ADDRESS >= 1 && DMX_START_ADDRESS + NUM_CHANNELS - 1 <= DMX_UNIVERSE);
+
+#[cfg(not(feature = "test-pattern"))]
+const INITIAL_CHANNELS: [u8; NUM_CHANNELS] = [0u8; NUM_CHANNELS];
+
+/// `--features test-pattern`: boot with the light ON (white, open gobo, full
+/// dimmer) and pan sweeping slowly, without needing BLE at all. If the head
+/// moves, the whole ESP -> MAX485 -> cable -> fixture path is good.
+#[cfg(feature = "test-pattern")]
+const INITIAL_CHANNELS: [u8; NUM_CHANNELS] = [
+    128, // 1 Pan (swept by dmx_task)
+    0,   // 2 Pan fine
+    128, // 3 Tilt
+    0,   // 4 Tilt fine
+    0,   // 5 Color: white
+    0,   // 6 Gobo: open
+    0,   // 7 Strobe
+    255, // 8 Dimming: full
+    0,   // 9 Motor speed: fastest
+    0,   // 10 Automatic mode: DMX control
+    0,   // 11 Reset: none
+    0,   // 12 Light strips
+];
+
 static CHANNELS: Mutex<RefCell<[u8; NUM_CHANNELS]>> =
-    Mutex::new(RefCell::new([0u8; NUM_CHANNELS]));
+    Mutex::new(RefCell::new(INITIAL_CHANNELS));
 
 #[esp_rtos::main]
 async fn main(spawner: Spawner) {
@@ -85,7 +119,12 @@ async fn main(spawner: Spawner) {
         .with_tx(peripherals.GPIO4)
         .into_async();
 
-    spawner.spawn(dmx_task(dmx_uart).unwrap());
+    // On-board blue LED of the SuperMini (GPIO8, active LOW). dmx_task blinks
+    // it ~1x per second while frames are going out -- a quick visual check
+    // that the firmware is alive and transmitting.
+    let status_led = Output::new(peripherals.GPIO8, Level::High, OutputConfig::default());
+
+    spawner.spawn(dmx_task(dmx_uart, status_led).unwrap());
 
     // --- BLE peripheral -----------------------------------------------------
     ble_dmx_peripheral_run(controller).await;
@@ -100,14 +139,34 @@ async fn main(spawner: Spawner) {
 // sends it out over the UART at roughly 40 Hz, as required by DMX-controlled
 // fixtures (most will drop to their "no signal" behaviour if refresh stops).
 #[embassy_executor::task]
-async fn dmx_task(mut uart: Uart<'static, Async>) {
+async fn dmx_task(mut uart: Uart<'static, Async>, mut led: Output<'static>) {
+    // Start code + 512 slots. frame[0] stays 0x00 (standard dimmer data);
+    // unused slots stay 0.
+    let mut frame = [0u8; 1 + DMX_UNIVERSE];
+    let first = DMX_START_ADDRESS; // frame index of DMX channel N is N
+    let mut frames: u32 = 0;
+    info!(
+        "[dmx] TX on GPIO4 @250k 8N2, {} slots, fixture address {}",
+        DMX_UNIVERSE, DMX_START_ADDRESS
+    );
+    #[cfg(feature = "test-pattern")]
+    log::warn!("[dmx] TEST-PATTERN build: light on, pan sweeping, BLE values overridden for pan");
+    #[cfg(not(feature = "test-pattern"))]
+    info!("[dmx] normal build: all channels 0 until BLE writes arrive");
+
     loop {
-        let mut frame = [0u8; 1 + NUM_CHANNELS];
-        // frame[0] stays 0x00: the DMX512 "Start Code" for standard dimmer data.
         critical_section::with(|cs| {
             let channels = CHANNELS.borrow_ref(cs);
-            frame[1..].copy_from_slice(&*channels);
+            frame[first..first + NUM_CHANNELS].copy_from_slice(&*channels);
         });
+
+        #[cfg(feature = "test-pattern")]
+        {
+            // Triangle sweep of Pan between 64 and 192, ~10 s per cycle.
+            let phase = (frames % 400) as i32;
+            let tri = if phase < 200 { phase } else { 400 - phase };
+            frame[first] = (64 + tri * 128 / 200) as u8;
+        }
 
         // BREAK: line held low for >= 92us (spec minimum is 88us). At
         // 250,000 baud one bit period is 4us, so 24 bit-times ~= 96us.
@@ -119,15 +178,40 @@ async fn dmx_task(mut uart: Uart<'static, Async>) {
         // MARK-AFTER-BREAK: line high for >= 12us before the Start Code.
         Timer::after_micros(20).await;
 
-        if let Err(e) = uart.write_async(&frame).await {
-            log::warn!("[dmx] write error: {:?}", e);
+        // write_async only copies as much as fits in the 128-byte TX FIFO
+        // and returns the count, so loop until the whole frame is queued.
+        let mut sent = 0;
+        while sent < frame.len() {
+            match uart.write_async(&frame[sent..]).await {
+                Ok(n) => sent += n,
+                Err(e) => {
+                    log::warn!("[dmx] write error: {:?}", e);
+                    break;
+                }
+            }
         }
+        // Wait until the last stop bit has left the shifter before the next
+        // BREAK, otherwise the break would chop the final slot.
         if let Err(e) = uart.flush_async().await {
             log::warn!("[dmx] flush error: {:?}", e);
         }
 
-        // ~40 Hz refresh (well inside the 30-44 Hz range fixtures expect).
-        Timer::after_millis(23).await;
+        frames = frames.wrapping_add(1);
+        if frames % 20 == 0 {
+            led.toggle();
+        }
+        if frames % 200 == 0 {
+            info!(
+                "[dmx] {} frames sent, ch{}..: {:?}",
+                frames,
+                DMX_START_ADDRESS,
+                &frame[first..first + NUM_CHANNELS]
+            );
+        }
+
+        // A full frame takes ~22.7 ms on the wire; a short idle gap brings
+        // the refresh to ~40 Hz.
+        Timer::after_millis(2).await;
     }
 }
 

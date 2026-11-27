@@ -61,36 +61,32 @@ Two things to keep in mind because of this specific layout:
 0-based (`channels[0]` = DMX channel 1 = Pan, ... `channels[11]` = DMX
 channel 12 = Light strips).
 
-## 3. Wiring
+## 3. Wiring (ESP32-C3 SuperMini + bare MAX485CPA DIP-8)
 
 ```
-ESP32-C3                      RS485 module (ANMBEST/MAX485-style)
----------                     -----------------------------------
-GPIO4  (UART1 TX)  --------->  DI
-GPIO5              --------->  DE  \_ tie together on most of these
-                    --------->  RE  /  boards, or wire both to GPIO5
-3V3 or 5V*         --------->  VCC
-GND                --------->  GND
-                                RO   -- leave unconnected (TX only)
-
-RS485 module                  DMX512 3-pin XLR (to light's DMX IN)
--------------                 -------------------------------------
-A / D+             --------->  Pin 3 (Data+)
-B / D-             --------->  Pin 2 (Data-)
-GND                --------->  Pin 1 (shield/ground)
+ESP32-C3 SuperMini          MAX485CPA (DIP-8, notch up)         XLR 3-pin
+------------------          ---------------------------         ---------
+                              1 RO   -- not connected
+GPIO5  ----------+-------->   2 /RE
+                 +-------->   3 DE
+GPIO4 (UART1 TX) -------->    4 DI
+GND    ---------------+--->   5 GND  ----------------------->   Pin 1 (GND/shield)
+                      |       6 A    ----------------------->   Pin 3 (Data+)
+                      |       7 B    ----------------------->   Pin 2 (Data-)
+5V     ------------------->   8 VCC  (+100nF cap from pin 8 to pin 5, close to chip)
 ```
 
-\* The listing advertises Arduino *and* Raspberry Pi compatibility, which
-usually means the logic pins tolerate 3.3V, but double-check your module's
-datasheet/silkscreen before connecting it directly to the ESP32-C3's 3.3V
-GPIOs — if in doubt, power VCC from 5V but confirm DI/DE/RE are 3.3V-tolerant
-inputs (most MAX485-based boards are).
-
-If colors/movement come out garbled or nothing happens, try swapping A/B —
-polarity labeling isn't fully standardized across cheap boards.
-
-DE and RE are tied high permanently in this firmware because the ESP32 only
-ever *sends* DMX — it never needs to read the bus.
+- **MAX485CPA is a 5 V part (4.75-5.25 V).** Power pin 8 from the SuperMini
+  `5V` pin, *not* `3.3`. Its DI/DE/RE inputs accept 3.3 V logic (VIH = 2.0 V),
+  so the ESP pins can drive it directly. RO would output 5 V, which is why
+  it stays unconnected.
+- DE (pin 3) and /RE (pin 2) are tied together and driven HIGH by GPIO5
+  (driver on, receiver off). Alternatively tie both straight to 5 V.
+- Ground must be shared: ESP GND, MAX485 pin 5 and XLR pin 1.
+- DMX controllers output on a **female** XLR; the light's DMX IN is male.
+- A 120 Ω resistor across A/B at the far end of the line (or on the last
+  fixture's DMX OUT) is good practice; one short cable usually works without.
+- If nothing happens, try swapping A and B.
 
 ## 4. Firmware notes
 
@@ -103,6 +99,12 @@ ever *sends* DMX — it never needs to read the bus.
   `cargo update`.
 - The BLE `channels` characteristic accepts a 12-byte write; a short write
   only updates the leading channels.
+- The firmware always sends a full 512-slot universe; the 12 channels are
+  placed at `DMX_START_ADDRESS` (default 1) in `main.rs` -- match it to the
+  address set in the fixture's menu.
+- The SuperMini's blue LED (GPIO8) blinks ~1x/s while DMX frames go out.
+- `cargo run --release --features test-pattern` boots with the light on
+  (white, full dimmer) and pan sweeping -- a BLE-free hardware test.
 - All channels default to 0 on boot (dimmer channel = 0, i.e. blacked out)
   so the light doesn't do anything unexpected before you connect.
 

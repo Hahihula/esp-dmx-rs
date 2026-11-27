@@ -7,6 +7,12 @@ version      = "0.1.0"
 [[bin]]
 name = "esp32-c3-dmx-ble"
 path = "./src/main.rs"
+test = false
+bench = false
+
+[features]
+# Boot with the light on and pan sweeping, no BLE needed (hardware test).
+test-pattern = []
 
 [dependencies]
 # NOTE: pinned to the ~1.1.0 line (matching the original BLE-LED example) so
