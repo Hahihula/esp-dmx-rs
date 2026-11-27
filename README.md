@@ -1,67 +1,44 @@
-# ESP32-C3 BLE -> DMX512 bridge
+# esp-dmx: DMX512 output for esp-hal
 
-Controls a 12-channel DMX moving-head light (tested against the U`King 120W
-RGBW beam moving head family) from a phone/browser over BLE, using the
-ESP32-C3 as a BLE-to-DMX gateway. Built as an extension of two projects:
+A small `no_std` Rust library that sends DMX512 from an ESP32 UART into an
+RS-485 transceiver (MAX485), plus example firmware that controls a moving head
+over **Bluetooth LE** or **Wi-Fi (web page)** from an ESP32-C3 SuperMini.
 
-- Wiring/UART-to-RS485 approach from [eerosahlberg/ESP32-DMX-Control](https://github.com/eerosahlberg/ESP32-DMX-Control)
-  (Arduino/C++, WiFi control) — here reimplemented for DMX-out only, driven
-  over UART1 in `no_std` Rust.
-- BLE GATT server structure from [Hahihula/esp-ble-gatt-example](https://github.com/Hahihula/esp-ble-gatt-example)
-  — the single `led: u8` characteristic is replaced with a 12-byte `channels`
-  characteristic.
+Tested with the fixture sold as:
 
-## 1. What "12 channels" means in DMX512
+> **U'King 120W LED Beam Moving Head Light RGB Color Mixing 8 Patterns DMX
+> Effect Light Rotating Stage Light for DJ Show Party KTV**
 
-A DMX universe is 512 one-byte "channel" slots sent out repeatedly (~every
-20-30 ms) as one serial frame. A fixture doesn't use all 512 — you set a
-**start address** on the fixture (via its menu), and it then reads a fixed
-number of *consecutive* channels starting there. "12 channels" means: from
-your configured start address, the fixture looks at 12 consecutive bytes and
-interprets each one as a specific function (pan, tilt, color, etc.) — the
-*channel mode* just picks which 12-byte "recipe" it uses.
+(that's the listing title; its 12-channel DMX mode is described in
+[`src/fixtures/uking_beam_12ch.rs`](src/fixtures/uking_beam_12ch.rs)).
 
-The frame itself is: a **break** (line held low >=88us) + **mark-after-break**
-(>=12us high) + a **start code** byte (0x00 for standard dimmer data) +
-up to 512 data bytes, at 250,000 baud, 8 data bits, no parity, 2 stop bits.
+Built on ideas from
+[eerosahlberg/ESP32-DMX-Control](https://github.com/eerosahlberg/ESP32-DMX-Control)
+(UART to RS-485 wiring) and
+[Hahihula/esp-ble-gatt-example](https://github.com/Hahihula/esp-ble-gatt-example)
+(BLE GATT server); Wi-Fi credentials are handled by
+[esp-nostd-provisioning](https://github.com/Hahihula/esp-nostd-provisioning).
 
-## 2. Channel map
+## Layout
 
-Confirmed from the fixture's own printed manual ("12 Channel" table):
+```text
+src/                         the library (reusable, no radio dependencies)
+  lib.rs                     crate docs, re-exports
+  universe.rs                Universe: 512 shared channel values
+  output.rs                  DmxOutput: UART TX -> break, MAB, start code, slots
+  fixture.rs                 Fixture / Channel: a fixture's channel layout
+  fixtures/uking_beam_12ch.rs  the U'King 120W beam moving head, 12-channel mode
+examples/                    firmware for the ESP32-C3 SuperMini + MAX485
+  common/mod.rs              board pins, fixture choice, DMX address, DMX task
+  ble.rs                     control over BLE (web/ble.html)
+  wifi.rs                    Wi-Fi provisioning + web page served by the ESP
+  test_pattern.rs            no radio: light on, pan sweeping (hardware check)
+web/
+  ble.html                   Web Bluetooth control page for examples/ble.rs
+  wifi.html                  page served by examples/wifi.rs (built into the firmware)
+```
 
-| Ch | Feature | Values |
-|----|---------|--------|
-| 1  | Pan (horizontal) | 0-255 |
-| 2  | Pan fine-tune | 0-255 |
-| 3  | Tilt (vertical) | 0-255 |
-| 4  | Tilt fine-tune | 0-255 |
-| 5  | Color | 0-9 White, 10-19 Red, 20-29 Yellow, 30-39 Blue, 40-49 Green, 50-59 Orange, 60-69 Pink, 70-79 Light Blue, 80-89 Pink+LightBlue, 90-99 Orange+Pink, 100-109 Green+Orange, 110-119 Blue+Green, 120-129 Yellow+Blue, 130-139 Red+Yellow, 140-255 auto color-change (slow→fast) |
-| 6  | Gobo | 0-7 White (open), 8-63 fixed gobo, 64-127 shaking gobo, 128-255 auto pattern-change (slow→fast) |
-| 7  | Strobe | 0-255 |
-| 8  | Dimming | 0-255 |
-| 9  | Motor speed (pan/tilt) | 0-255, fast→slow |
-| 10 | Automatic mode | **0-59 = manual/DMX control of channels 1-9 & 12** (this is the value you want for normal DMX use), 60-84 auto mode 3, 85-109 auto mode 2, 110-134 auto mode 1, 135-159 auto mode 0, 160-184 voice mode 3, 185-209 voice mode 2, 210-234 voice mode 1, 235-255 voice mode 0 |
-| 11 | Reset | hold 250-255 for ~5s to trigger a reset; any other value = normal operation |
-| 12 | Light strips (base/ring LEDs, if fitted) | 5-109 fixed color selection, 110-255 auto color cycling |
-
-Two things to keep in mind because of this specific layout:
-- **Channel 10 gates everything else.** If it drifts above 59, the fixture
-  ignores your channels 1-9/12 values and runs an internal auto/voice
-  program instead. All-zero-on-boot (this firmware's default) lands in
-  0-59, so DMX control is active from power-up.
-- **Channel 11 is a reset trigger, not a normal parameter** — the firmware
-  defaults it to 0, and the web UI should be used carefully with that
-  slider (don't park it above 250 for several seconds unless you mean to
-  reset the fixture).
-- There's no separate RGB mixing here — color is one preset-index channel,
-  not three 0-255 channels — despite the "RGB Color Mixing" wording in the
-  listing title.
-
-`web/index.html` and `main.rs`'s comments use this map — indices are
-0-based (`channels[0]` = DMX channel 1 = Pan, ... `channels[11]` = DMX
-channel 12 = Light strips).
-
-## 3. Wiring (ESP32-C3 SuperMini + bare MAX485CPA DIP-8)
+## Wiring (ESP32-C3 SuperMini + bare MAX485CPA DIP-8)
 
 ```
 ESP32-C3 SuperMini          MAX485CPA (DIP-8, notch up)         XLR 3-pin
@@ -78,58 +55,146 @@ GND    ---------------+--->   5 GND  ----------------------->   Pin 1 (GND/shiel
 
 - **MAX485CPA is a 5 V part (4.75-5.25 V).** Power pin 8 from the SuperMini
   `5V` pin, *not* `3.3`. Its DI/DE/RE inputs accept 3.3 V logic (VIH = 2.0 V),
-  so the ESP pins can drive it directly. RO would output 5 V, which is why
-  it stays unconnected.
+  so the ESP pins drive it directly. RO would output 5 V, so it stays unconnected.
 - DE (pin 3) and /RE (pin 2) are tied together and driven HIGH by GPIO5
   (driver on, receiver off). Alternatively tie both straight to 5 V.
 - Ground must be shared: ESP GND, MAX485 pin 5 and XLR pin 1.
 - DMX controllers output on a **female** XLR; the light's DMX IN is male.
-- A 120 Ω resistor across A/B at the far end of the line (or on the last
-  fixture's DMX OUT) is good practice; one short cable usually works without.
+- A 120 Ω resistor across A/B at the end of the line is good practice; one
+  short cable usually works without.
 - If nothing happens, try swapping A and B.
 
-## 4. Firmware notes
+The SuperMini's blue LED (GPIO8) blinks about once a second while DMX frames
+are going out.
 
-- `dmx_task` (in `main.rs`) owns UART1 and continuously frames the shared
-  12-byte channel buffer into a DMX512 packet at ~40 Hz using
-  `Uart::send_break_async` for the break condition. This method requires
-  the `unstable` esp-hal feature (already enabled in `Cargo.toml`) and was
-  confirmed present in esp-hal 1.2.x docs — if your toolchain resolves to an
-  older 1.1.x that lacks it, bump the `esp-hal` version requirement and run
-  `cargo update`.
-- The BLE `channels` characteristic accepts a 12-byte write; a short write
-  only updates the leading channels.
-- The firmware always sends a full 512-slot universe; the 12 channels are
-  placed at `DMX_START_ADDRESS` (default 1) in `main.rs` -- match it to the
-  address set in the fixture's menu.
-- The SuperMini's blue LED (GPIO8) blinks ~1x/s while DMX frames go out.
-- `cargo run --release --features test-pattern` boots with the light on
-  (white, full dimmer) and pan sweeping -- a BLE-free hardware test.
-- All channels default to 0 on boot (dimmer channel = 0, i.e. blacked out)
-  so the light doesn't do anything unexpected before you connect.
+## Running the examples
 
-## 5. Build & flash
+Set the fixture to **12-channel DMX mode, address 001** (or change
+`DMX_ADDRESS` in [`examples/common/mod.rs`](examples/common/mod.rs)).
+All channels start at 0, so the head is dark until you raise **Dimmer**.
 
-```
-cargo build --release
-cargo run
+### `test_pattern`: is the hardware OK?
+
+```bash
+cargo run --release --example test_pattern
 ```
 
-Then open `web/index.html` over HTTPS (see the original BLE example's
-Caddy-based local server instructions, or GitHub Pages) in Chrome/Edge,
-connect to "ESP-DMX", and move the sliders.
+The head turns white and pans slowly back and forth. No phone, no radio.
 
-## 6. Things worth double-checking before you rely on this
+### `ble`: control from a browser over Bluetooth
 
-- **Break timing**: 24 bit-times at 250,000 baud gives ~96us, comfortably
-  over the 88us spec minimum, but verify with a logic analyzer/scope if one
-  is handy — some cheap DMX receiver chips are pickier than others.
-- **`[u8; 12]` as a GATT characteristic type**: trouble-host's `#[gatt_service]`
-  macro is used here with a fixed-size byte array; if it doesn't compile
-  against the trouble-host version you land on, the write handler already
-  processes raw bytes generically, so switching the declared type (or
-  splitting into per-channel `u8` characteristics like the original LED
-  example) is a small change.
-- **DE/RE pin naming**: some RS485 breakout boards label these differently
-  or already tie them together internally with only one exposed enable pin
-  — check your specific module's silkscreen.
+```bash
+cargo run --release --example ble
+```
+
+Open [`web/ble.html`](web/ble.html) in Chrome/Edge (Web Bluetooth needs HTTPS
+or `localhost`, e.g. `python3 -m http.server` in `web/`), click Connect, pick
+"ESP-DMX", move the sliders.
+
+### `wifi`: control from any browser on your network
+
+```bash
+cargo run --release --example wifi
+```
+
+1. First boot: the serial monitor lists nearby networks. Pick one and type
+   the password; the ESP verifies it by connecting and saves it to flash.
+2. The log prints `[http] open http://<ip>/`. Open that address on a phone or
+   computer on the same network.
+3. Later boots connect automatically. To change networks, hold the **BOOT**
+   button for 3 s while powering up.
+
+HTTP API (handy for scripts):
+
+```bash
+curl http://<ip>/api/state
+```
+
+```bash
+curl -X POST -d '0,0,128,0,0,0,0,255' http://<ip>/api/channels
+```
+
+`POST /api/channels` sets the fixture's leading channels; the body is
+comma-separated values 0-255, the first one is fixture channel 1.
+
+## Using the library in another project
+
+```toml
+[dependencies]
+esp-dmx = { git = "...", default-features = false, features = ["esp32c3"] }
+```
+
+```rust
+use esp_dmx::{DmxConfig, DmxOutput, Universe, fixtures::UKING_BEAM_12CH};
+
+static UNIVERSE: Universe = Universe::new();
+
+// in main:
+let dmx = DmxOutput::new(peripherals.UART1, peripherals.GPIO4, DmxConfig::default())?
+    .with_enable_pin(peripherals.GPIO5);
+UKING_BEAM_12CH.apply_defaults(&UNIVERSE, 1);
+spawner.spawn(dmx_task(dmx).unwrap());
+
+// anywhere (other tasks, handlers):
+UNIVERSE.set(8, 255); // channel 8 = dimmer at address 1
+
+#[embassy_executor::task]
+async fn dmx_task(mut dmx: DmxOutput<'static>) {
+    dmx.run(&UNIVERSE).await
+}
+```
+
+- `Universe` addresses channels the DMX way, 1-512. Several fixtures at
+  different addresses can share one universe.
+- `DmxOutput` sends a full 512-slot frame (~40 Hz) by default. Many cheap
+  fixtures ignore short frames. `DmxConfig` changes the slot count, break,
+  mark-after-break and gap between frames.
+- Add a fixture by copying `src/fixtures/uking_beam_12ch.rs` and filling in the
+  channel table from its manual. `Fixture::write_json` gives a UI everything it
+  needs (that's how `web/wifi.html` builds its sliders).
+
+The library needs esp-hal 1.2 (`unstable`), embassy-time and an Embassy
+executor. Only the ESP32-C3 is tested; other chips are selected with the
+`esp32*` features.
+
+## The fixture's 12-channel map
+
+From the fixture's printed manual ("12 Channel" table):
+
+| Ch | Feature | Values |
+|----|---------|--------|
+| 1  | Pan | 0-255 |
+| 2  | Pan fine | 0-255 |
+| 3  | Tilt | 0-255 |
+| 4  | Tilt fine | 0-255 |
+| 5  | Color | 0-9 white, 10-19 red, 20-29 yellow, 30-39 blue, 40-49 green, 50-59 orange, 60-69 pink, 70-79 light blue, 80-139 two-color mixes, 140-255 auto change (slow→fast) |
+| 6  | Gobo | 0-7 open, 8-63 fixed gobo, 64-127 shaking gobo, 128-255 auto change (slow→fast) |
+| 7  | Strobe | 0-255 |
+| 8  | Dimmer | 0-255 |
+| 9  | Motor speed (pan/tilt) | 0-255, fast→slow |
+| 10 | Auto mode | **0-59 = DMX control** (keep it here), 60-159 auto programs, 160-255 sound programs |
+| 11 | Reset | hold 250-255 for ~5 s to reset; anything else = normal |
+| 12 | Light strips | 5-109 fixed color, 110-255 auto color cycling |
+
+- **Channel 10 gates everything else.** Above 59 the head ignores channels
+  1-9/12 and runs its built-in programs.
+- **Channel 11 is a reset trigger**, not a parameter. Don't park it above 250.
+- Despite "RGB Color Mixing" in the listing, color is one preset channel.
+
+## DMX in one paragraph
+
+A DMX universe is 512 one-byte channels sent repeatedly (~40 times a second)
+as one serial frame at 250 kbaud 8N2: a **break** (line low ≥ 88 µs), a
+**mark-after-break** (high ≥ 12 µs), a **start code** (0x00), then the
+channel bytes. A fixture reads a fixed number of consecutive channels starting
+at the **address** set in its menu.
+
+## Troubleshooting
+
+1. Flash `test_pattern`. LED blinking and `[dmx] N frames` in the log means
+   the firmware is sending.
+2. Fixture menu: DMX mode, 12 channels, address 001, auto/sound mode off.
+3. Measure: MAX485 pin 8 to 5 ≈ 5 V; pins 2/3 ≈ 3.3 V; pin 4 ≈ 3.3 V idle.
+4. Swap A/B (XLR pins 2 and 3).
+5. Switching between examples: check the boot log says which one is running
+   (`TEST PATTERN`, `[adv] advertising`, or `[wifi] ...`).

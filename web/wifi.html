@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ESP DMX Control</title>
+    <style>
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            display: flex;
+            justify-content: center;
+            min-height: 100vh;
+            margin: 0;
+            padding: 2rem 1rem;
+            background: #1a1a2e;
+            color: #eee;
+        }
+        .container {
+            width: 100%;
+            max-width: 480px;
+            text-align: center;
+            padding: 2rem;
+            background: #16213e;
+            border-radius: 12px;
+            box-shadow: 0 4px 20px rgba(0,0,0,0.3);
+        }
+        h1 {
+            margin-bottom: 0.25rem;
+            color: #00d9ff;
+        }
+        p.hint {
+            color: #888;
+            font-size: 13px;
+            margin-top: 0;
+        }
+        button {
+            padding: 12px 32px;
+            font-size: 18px;
+            border: none;
+            border-radius: 8px;
+            cursor: pointer;
+            margin: 0.5rem 0 1.5rem;
+            transition: all 0.2s;
+            background: #00d9ff;
+            color: #1a1a2e;
+        }
+        button:hover { background: #00b8d9; }
+        button:disabled { background: #555; color: #888; cursor: not-allowed; }
+        .channels { display: none; text-align: left; }
+        .channel {
+            display: grid;
+            grid-template-columns: 90px 1fr 40px;
+            align-items: center;
+            gap: 0.5rem;
+            margin-bottom: 0.6rem;
+        }
+        .channel label { font-size: 13px; color: #ccc; }
+        .channel output { font-size: 13px; color: #4ecca3; text-align: right; }
+        input[type=range] { width: 100%; }
+        #status { margin-top: 1rem; color: #888; font-size: 14px; }
+        .error { color: #e94560; }
+        .success { color: #4ecca3; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>ESP DMX Control</h1>
+        <p class="hint" id="fixture">Loading&hellip;</p>
+        <button id="blackoutBtn">Blackout</button>
+        <div class="channels" id="channels" style="display:block"></div>
+        <p id="status"></p>
+    </div>
+
+    <script>
+        // Served by the ESP itself; everything about the fixture comes from
+        // GET /api/state, so this page works for any fixture definition.
+        const channelsDiv = document.getElementById('channels');
+        const status = document.getElementById('status');
+        let values = [];
+        let defaults = [];
+        const inputs = [];
+
+        function setStatus(text, cls) {
+            status.textContent = text;
+            status.className = cls || '';
+        }
+
+        async function load() {
+            try {
+                const res = await fetch('/api/state');
+                const state = await res.json();
+                document.getElementById('fixture').textContent =
+                    `${state.name} \u2014 ${state.mode}, DMX address ${state.address}`;
+                values = state.channels.map(c => c.value);
+                defaults = state.channels.map(c => c.default);
+                state.channels.forEach((ch, i) => addSlider(ch, i));
+                setStatus('Connected', 'success');
+            } catch (err) {
+                setStatus('Error: ' + err.message, 'error');
+            }
+        }
+
+        function addSlider(ch, i) {
+            const wrap = document.createElement('div');
+            const row = document.createElement('div');
+            row.className = 'channel';
+
+            const label = document.createElement('label');
+            label.textContent = `${i + 1}. ${ch.name}`;
+
+            const input = document.createElement('input');
+            input.type = 'range';
+            input.min = 0;
+            input.max = 255;
+            input.value = ch.value;
+
+            const out = document.createElement('output');
+            out.textContent = ch.value;
+
+            const hint = document.createElement('div');
+            hint.style.fontSize = '11px';
+            hint.style.color = '#666';
+            hint.style.marginBottom = '0.4rem';
+            hint.textContent = ch.hint;
+
+            input.addEventListener('input', () => {
+                values[i] = Number(input.value);
+                out.textContent = input.value;
+                send();
+            });
+            inputs.push({ input, out });
+
+            row.append(label, input, out);
+            wrap.append(row, hint);
+            channelsDiv.appendChild(wrap);
+        }
+
+        // At most one request in flight; the latest values win.
+        let sending = false, pending = false;
+        async function send() {
+            if (sending) { pending = true; return; }
+            sending = true;
+            try {
+                const res = await fetch('/api/channels', { method: 'POST', body: values.join(',') });
+                if (!res.ok) throw new Error(res.status + ' ' + res.statusText);
+                setStatus('Connected', 'success');
+            } catch (err) {
+                setStatus('Write error: ' + err.message, 'error');
+            } finally {
+                sending = false;
+                if (pending) { pending = false; send(); }
+            }
+        }
+
+        document.getElementById('blackoutBtn').addEventListener('click', () => {
+            values = defaults.slice();
+            inputs.forEach(({ input, out }, i) => {
+                input.value = values[i];
+                out.textContent = values[i];
+            });
+            send();
+        });
+
+        load();
+    </script>
+</body>
+</html>

@@ -1,66 +1,77 @@
 [package]
 edition      = "2024"
-name         = "esp32-c3-dmx-ble"
-rust-version = "1.88"
+name         = "esp-dmx"
+rust-version = "1.95"
 version      = "0.1.0"
+description  = "DMX512 output for esp-hal (UART + RS-485 transceiver), with fixture definitions"
 
-[[bin]]
-name = "esp32-c3-dmx-ble"
-path = "./src/main.rs"
-test = false
+# The library is reusable on its own: it only needs esp-hal (+ a chip feature),
+# embassy-time and critical-section. Everything radio-related lives in the
+# examples' dev-dependencies.
+[lib]
+test  = false
 bench = false
 
+# Board: ESP32-C3 SuperMini + MAX485 (see README for the wiring).
+#   cargo run --release --example ble
+#   cargo run --release --example wifi
+#   cargo run --release --example test_pattern
+[[example]]
+name = "ble"
+test = false
+
+[[example]]
+name = "wifi"
+test = false
+
+[[example]]
+name = "test_pattern"
+test = false
+
 [features]
-# Boot with the light on and pan sweeping, no BLE needed (hardware test).
-test-pattern = []
+default = ["esp32c3"]
+# Chip selection for the library. Only esp32c3 is tested on hardware; the
+# library uses nothing chip-specific beyond a UART and a GPIO.
+esp32   = ["esp-hal/esp32"]
+esp32c2 = ["esp-hal/esp32c2"]
+esp32c3 = ["esp-hal/esp32c3"]
+esp32c6 = ["esp-hal/esp32c6"]
+esp32h2 = ["esp-hal/esp32h2"]
+esp32s2 = ["esp-hal/esp32s2"]
+esp32s3 = ["esp-hal/esp32s3"]
 
 [dependencies]
-# NOTE: pinned to the ~1.1.0 line (matching the original BLE-LED example) so
-# esp-radio / esp-rtos stay on their stable, well-tested releases. esp-hal
-# 1.2's Uart::send_break_async would be nicer, but esp-radio's only release
-# supporting esp-hal 1.2 is the 1.0.0-beta.1 prerelease, which currently
-# panics allocating the BLE controller task's stack even with ample free
-# heap (looks like an upstream bug in that beta). DMX break generation uses
-# the synchronous Uart::send_break instead, which esp-hal 1.1 already has.
-esp-hal = { version = "1.1", features = ["esp32c3", "log-04", "unstable"] }
-
-esp-rtos = { version = "0.3.0", features = [
-  "embassy",
-  "esp-alloc",
-  "esp-radio",
-  "esp32c3",
-  "log-04",
-] }
-
-esp-bootloader-esp-idf = { version = "0.5.0", features = ["esp32c3", "log-04"] }
-log                    = "0.4.27"
-
-embedded-io       = "0.7.1"
-embedded-io-async = "0.7.0"
-esp-alloc         = "0.10.0"
-esp-backtrace = { version = "0.19.0", features = [
-  "esp32c3",
-  "panic-handler",
-  "println",
-] }
-esp-println = { version = "0.17.0", features = ["esp32c3", "log-04"] }
-
-bt-hci             = "0.8.0"
-embassy-executor   = { version = "0.10.0", features = ["log"] }
-embassy-futures    = "0.1.0"
-embassy-sync       = "0.7"
-embassy-time       = { version = "0.5.0", features = ["log"] }
-esp-radio = { version = "0.18.0", features = [
-  "ble",
-  "esp-alloc",
-  "esp32c3",
-  "log-04",
-  "unstable",
-] }
-trouble-host = { version = "0.6.0", features = ["gatt"] }
-
 critical-section = "1.2.0"
-static_cell      = "2.1.1"
+embassy-time     = "0.5.1"
+esp-hal          = { version = "~1.2.2", features = ["unstable"] }
+log              = "0.4.27"
+
+# Example firmware for the ESP32-C3 SuperMini. Versions follow
+# esp-hal-provisioning (esp-hal 1.2 / esp-radio 1.0.0-beta.1 / trouble-host 0.7).
+[dev-dependencies]
+esp-hal                = { version = "~1.2.2", features = ["esp32c3", "log-04", "unstable"] }
+esp-rtos               = { version = "0.4.0", features = ["embassy", "esp-alloc", "esp-radio", "esp32c3", "log-04"] }
+esp-radio              = { version = "1.0.0-beta.1", features = ["ble", "wifi", "esp-alloc", "esp32c3", "log-04", "unstable"] }
+esp-bootloader-esp-idf = { version = "0.6.0", features = ["esp32c3", "log-04"] }
+esp-alloc              = "0.11.0"
+esp-backtrace          = { version = "0.20.0", features = ["esp32c3", "panic-handler", "println"] }
+esp-println            = { version = "0.18.0", features = ["esp32c3", "log-04"] }
+
+embassy-executor  = { version = "0.10.0", features = ["log"] }
+embassy-futures   = "0.1.2"
+embassy-net       = { version = "0.9.1", features = ["dhcpv4", "log", "medium-ethernet", "proto-ipv4", "tcp"] }
+embassy-time      = { version = "0.5.1", features = ["log"] }
+embedded-io-async = "0.7.0"
+static_cell       = "2.1.1"
+trouble-host      = { version = "0.7.0", features = ["log"] }
+
+esp-hal-provisioning = { git = "https://github.com/Hahihula/esp-nostd-provisioning", rev = "ab3a886a319534dca129e23bfeeef3ac3db19788", default-features = false, features = [
+  "cli",
+  "esp-flash",
+  "esp32c3",
+  "log-04",
+  "wifi",
+] }
 
 [profile.dev]
 opt-level = "s"
@@ -70,3 +81,9 @@ codegen-units = 1
 debug         = 2
 lto           = 'fat'
 opt-level     = "s"
+
+# TEMPORARY (diagnostics): local copy of esp-hal-provisioning that prints the
+# full Wi-Fi disconnect reason ({e:?}) instead of "The connection failed.".
+# Remove this section once the Wi-Fi issue is understood.
+[patch."https://github.com/Hahihula/esp-nostd-provisioning"]
+esp-hal-provisioning = { path = "/tmp/esp-nostd-provisioning/esp-hal-provisioning" }
